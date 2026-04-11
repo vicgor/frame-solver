@@ -3,6 +3,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
 import { AlertCircle, CheckCircle2 } from 'lucide-react';
+import SolverStepsPanel from './SolverStepsPanel';
 
 export default function ResultsPanel() {
   const state = useAppState();
@@ -18,12 +19,18 @@ export default function ResultsPanel() {
 
   if (!result.success) {
     return (
-      <div className="p-4">
+      <div className="p-4 space-y-3">
         <div className="flex items-center gap-2 text-destructive mb-2">
           <AlertCircle className="w-4 h-4" />
           <span className="font-medium text-sm">Ошибка расчёта</span>
         </div>
         <p className="text-sm text-muted-foreground">{result.error}</p>
+        {result.log && result.log.length > 0 && (
+          <div className="mt-3">
+            <div className="text-xs font-medium text-muted-foreground mb-2">Протокол:</div>
+            <SolverStepsPanel />
+          </div>
+        )}
       </div>
     );
   }
@@ -40,10 +47,11 @@ export default function ResultsPanel() {
         </div>
 
         <Tabs defaultValue="reactions" className="w-full">
-          <TabsList className="w-full grid grid-cols-3 h-8">
+          <TabsList className="w-full grid grid-cols-4 h-8">
             <TabsTrigger value="reactions" className="text-xs" data-testid="tab-reactions">Реакции</TabsTrigger>
             <TabsTrigger value="forces" className="text-xs" data-testid="tab-forces">Усилия</TabsTrigger>
             <TabsTrigger value="displacements" className="text-xs" data-testid="tab-displacements">Перемещ.</TabsTrigger>
+            <TabsTrigger value="steps" className="text-xs" data-testid="tab-steps">Шаги</TabsTrigger>
           </TabsList>
 
           <TabsContent value="reactions" className="mt-3">
@@ -134,6 +142,9 @@ export default function ResultsPanel() {
                 );
               })}
             </div>
+          </TabsContent>
+          <TabsContent value="steps" className="mt-3">
+            <SolverStepsPanel />
           </TabsContent>
         </Tabs>
       </div>

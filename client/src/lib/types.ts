@@ -83,6 +83,15 @@ export interface Reaction {
   Rm: number;
 }
 
+export type LogLevel = 'heading' | 'step' | 'substep' | 'matrix' | 'info' | 'result';
+
+export interface SolverLogEntry {
+  level: LogLevel;
+  text: string;
+  details?: string;     // collapsible extra content (matrix, vector)
+  timestamp?: number;   // ms from solver start
+}
+
 export interface SolverResult {
   success: boolean;
   error?: string;
@@ -90,6 +99,7 @@ export interface SolverResult {
   displacements: NodeDisplacement[];
   reactions: Reaction[];
   degreeOfIndeterminacy: number;
+  log: SolverLogEntry[];
 }
 
 // UI state

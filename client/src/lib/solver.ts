@@ -2,15 +2,76 @@
  * Direct Stiffness Method solver for 2D frames
  * Handles statically indeterminate structures naturally
  * Each node has 3 DOFs: dx, dy, rotation
+ * Now with step-by-step logging
  */
 
 import type {
   FrameModel, FrameNode, FrameElement, Load,
   SolverResult, ElementResults, NodeDisplacement, Reaction,
-  SupportType,
+  SupportType, SolverLogEntry, LogLevel,
 } from './types';
 
-// ---- Matrix utilities (no external deps) ----
+// ---- Logger ----
+class SolverLogger {
+  entries: SolverLogEntry[] = [];
+  private t0 = performance.now();
+
+  add(level: LogLevel, text: string, details?: string) {
+    this.entries.push({
+      level,
+      text,
+      details: details || undefined,
+      timestamp: Math.round(performance.now() - this.t0),
+    });
+  }
+
+  heading(text: string) { this.add('heading', text); }
+  step(text: string, details?: string) { this.add('step', text, details); }
+  substep(text: string, details?: string) { this.add('substep', text, details); }
+  matrix(text: string, details: string) { this.add('matrix', text, details); }
+  info(text: string, details?: string) { this.add('info', text, details); }
+  result(text: string, details?: string) { this.add('result', text, details); }
+}
+
+function fmtNum(v: number, decimals = 4): string {
+  if (Math.abs(v) < 1e-10) return '0';
+  if (Math.abs(v) > 1e6) return v.toExponential(3);
+  if (Math.abs(v) < 0.01) return v.toExponential(3);
+  return v.toFixed(decimals);
+}
+
+function fmtVec(v: number[], labels?: string[]): string {
+  return v.map((val, i) => {
+    const label = labels ? labels[i] : `[${i}]`;
+    return `  ${label} = ${fmtNum(val)}`;
+  }).join('\n');
+}
+
+function fmtMatrix6x6(m: number[][], labels: string[]): string {
+  const header = '       ' + labels.map(l => l.padStart(12)).join('');
+  const rows = m.map((row, i) =>
+    labels[i].padStart(6) + ' ' + row.map(v => fmtNum(v, 2).padStart(12)).join('')
+  );
+  return header + '\n' + rows.join('\n');
+}
+
+function supportName(s: SupportType): string {
+  const names: Record<SupportType, string> = {
+    free: 'Свободный',
+    pinned: 'Шарнирная',
+    roller_x: 'Катковая (X)',
+    roller_y: 'Катковая (Y)',
+    fixed: 'Заделка',
+  };
+  return names[s] || s;
+}
+
+function dofLabel(nodeLabel: string, component: number): string {
+  const comp = ['dx', 'dy', 'φ'][component % 3];
+  return `${nodeLabel}.${comp}`;
+}
+
+// ---- Matrix utilities ----
 type Matrix = number[][];
 
 function zeros(r: number, c: number): Matrix {
@@ -52,11 +113,9 @@ function transpose(A: Matrix): Matrix {
 // Solve Ax = b using Gaussian elimination with partial pivoting
 function solveLinear(A: Matrix, b: number[]): number[] | null {
   const n = A.length;
-  // Augmented matrix
   const aug: number[][] = A.map((row, i) => [...row, b[i]]);
 
   for (let col = 0; col < n; col++) {
-    // Partial pivoting
     let maxRow = col;
     let maxVal = Math.abs(aug[col][col]);
     for (let row = col + 1; row < n; row++) {
@@ -65,7 +124,7 @@ function solveLinear(A: Matrix, b: number[]): number[] | null {
         maxRow = row;
       }
     }
-    if (maxVal < 1e-14) return null; // singular
+    if (maxVal < 1e-14) return null;
 
     [aug[col], aug[maxRow]] = [aug[maxRow], aug[col]];
 
@@ -90,11 +149,9 @@ function localStiffness(E: number, A: number, I: number, L: number): Matrix {
   const ei = E * I;
   const k = zeros(6, 6);
 
-  // Axial
   k[0][0] = ea; k[0][3] = -ea;
   k[3][0] = -ea; k[3][3] = ea;
 
-  // Bending
   const c1 = 12 * ei / (L * L * L);
   const c2 = 6 * ei / (L * L);
   const c3 = 4 * ei / L;
@@ -120,16 +177,12 @@ function transformationMatrix(cos: number, sin: number): Matrix {
   return T;
 }
 
-// ---- Fixed-end forces for loads in local coordinates ----
+// ---- Fixed-end forces ----
 function computeFixedEndForces(
-  element: FrameElement,
-  loads: Load[],
-  nodeMap: Map<string, FrameNode>,
-  L: number,
-  cos: number,
-  sin: number,
+  element: FrameElement, loads: Load[], nodeMap: Map<string, FrameNode>,
+  L: number, cos: number, sin: number,
 ): number[] {
-  const fef = zerosVec(6); // local: [N1, Q1, M1, N2, Q2, M2]
+  const fef = zerosVec(6);
 
   for (const load of loads) {
     if (load.elementId !== element.id) continue;
@@ -137,15 +190,11 @@ function computeFixedEndForces(
     if (load.type === 'concentrated_force') {
       const a = load.position * L;
       const b = L - a;
-      // Transform global forces to local
-      const fxLocal = load.fx * cos + load.fy * sin;   // axial
-      const fyLocal = -load.fx * sin + load.fy * cos;  // transverse
+      const fxLocal = load.fx * cos + load.fy * sin;
+      const fyLocal = -load.fx * sin + load.fy * cos;
 
-      // Axial FEF
       fef[0] += fxLocal * b / L;
       fef[3] += fxLocal * a / L;
-
-      // Transverse FEF (beam with fixed ends)
       fef[1] += fyLocal * b * b * (3 * a + b) / (L * L * L);
       fef[2] += fyLocal * a * b * b / (L * L);
       fef[4] += fyLocal * a * a * (a + 3 * b) / (L * L * L);
@@ -162,32 +211,24 @@ function computeFixedEndForces(
       fef[5] += M * a * (2 * b - a) / (L * L);
 
     } else if (load.type === 'distributed') {
-      // Linear distributed load in local coordinates
       const q1y = load.qyStart;
       const q2y = load.qyEnd;
       const q1x = load.qxStart;
       const q2x = load.qxEnd;
 
-      // Uniform part + triangular part for transverse
-      // q(x) = q1 + (q2-q1)*x/L
-      // Uniform part = q1
-      // Triangular part = (q2-q1)*x/L
       const qu = q1y;
       const qt = q2y - q1y;
 
-      // Uniform transverse FEF
       fef[1] += qu * L / 2;
       fef[2] += qu * L * L / 12;
       fef[4] += qu * L / 2;
       fef[5] += -qu * L * L / 12;
 
-      // Triangular transverse FEF (load increases from 0 to qt at end)
       fef[1] += 3 * qt * L / 20;
       fef[2] += qt * L * L / 30;
       fef[4] += 7 * qt * L / 20;
       fef[5] += -qt * L * L / 20;
 
-      // Axial distributed (uniform + triangular)
       const qua = q1x;
       const qta = q2x - q1x;
       fef[0] += qua * L / 2 + qta * L / 3;
@@ -200,12 +241,11 @@ function computeFixedEndForces(
 
 // ---- Support DOF constraints ----
 function getConstrainedDofs(support: SupportType): boolean[] {
-  // [dx, dy, rotation]
   switch (support) {
     case 'fixed': return [true, true, true];
     case 'pinned': return [true, true, false];
-    case 'roller_x': return [false, true, false]; // free in X, fixed in Y
-    case 'roller_y': return [true, false, false]; // fixed in X, free in Y
+    case 'roller_x': return [false, true, false];
+    case 'roller_y': return [true, false, false];
     case 'free': return [false, false, false];
     default: return [false, false, false];
   }
@@ -213,12 +253,8 @@ function getConstrainedDofs(support: SupportType): boolean[] {
 
 // ---- Internal forces along element ----
 function computeElementInternalForces(
-  element: FrameElement,
-  loads: Load[],
-  localEndForces: number[], // actual end forces [N1, Q1, M1, N2, Q2, M2]
-  L: number,
-  cos: number,
-  sin: number,
+  element: FrameElement, loads: Load[],
+  localEndForces: number[], L: number, cos: number, sin: number,
   numPoints: number = 20,
 ): ElementResults {
   const stations: number[] = [];
@@ -232,17 +268,14 @@ function computeElementInternalForces(
     const x = i * dx;
     stations.push(x);
 
-    // Start from left end forces
-    let n = -localEndForces[0]; // axial from left (tension positive)
-    let q = localEndForces[1];  // shear from left
-    let m = -localEndForces[2]; // moment from left
+    let n = -localEndForces[0];
+    let q = localEndForces[1];
+    let m = -localEndForces[2];
 
-    // Add effect of shear on moment, axial stays from end force
     q = localEndForces[1];
     m = -localEndForces[2] + localEndForces[1] * x;
     n = -localEndForces[0];
 
-    // Add load contributions
     for (const load of loads) {
       if (load.elementId !== element.id) continue;
 
@@ -266,23 +299,17 @@ function computeElementInternalForces(
         const q1x = load.qxStart;
         const q2x = load.qxEnd;
 
-        // Transverse: q(s) = q1y + (q2y - q1y) * s / L for s in [0, x]
-        const qy_at_x = q1y + (q2y - q1y) * x / L;
-        // Integral of q from 0 to x
         const totalQy = q1y * x + (q2y - q1y) * x * x / (2 * L);
         q -= totalQy;
 
-        // Moment from distributed load
         const momentFromDist = q1y * x * x / 2 + (q2y - q1y) * x * x * x / (6 * L);
         m -= momentFromDist;
 
-        // Axial distributed
         const totalQx = q1x * x + (q2x - q1x) * x * x / (2 * L);
         n += totalQx;
       }
     }
 
-    // Convention: positive M causes tension on bottom
     N.push(n);
     Q.push(q);
     M.push(m);
@@ -290,26 +317,30 @@ function computeElementInternalForces(
 
   return {
     elementId: element.id,
-    stations,
-    M, Q, N,
+    stations, M, Q, N,
     localForces: localEndForces,
   };
 }
 
 // ---- Main solver ----
 export function solve(model: FrameModel): SolverResult {
+  const log = new SolverLogger();
   const { nodes, elements, loads } = model;
 
+  const emptyResult = (error: string, dsi = 0): SolverResult => ({
+    success: false, error, elementResults: [], displacements: [],
+    reactions: [], degreeOfIndeterminacy: dsi, log: log.entries,
+  });
+
+  // ─── Шаг 0: Проверка модели ───
+  log.heading('Шаг 0. Проверка исходных данных');
+
   if (nodes.length === 0 || elements.length === 0) {
-    return {
-      success: false,
-      error: 'Модель пуста: добавьте узлы и элементы',
-      elementResults: [],
-      displacements: [],
-      reactions: [],
-      degreeOfIndeterminacy: 0,
-    };
+    log.info('❌ Модель пуста');
+    return emptyResult('Модель пуста: добавьте узлы и элементы');
   }
+
+  log.step(`Узлов: ${nodes.length}, стержней: ${elements.length}, нагрузок: ${loads.length}`);
 
   const nodeMap = new Map<string, FrameNode>();
   const nodeIndexMap = new Map<string, number>();
@@ -318,23 +349,54 @@ export function solve(model: FrameModel): SolverResult {
     nodeIndexMap.set(n.id, i);
   });
 
-  const ndof = nodes.length * 3;
+  // Log nodes
+  const nodesInfo = nodes.map(n =>
+    `  ${n.label || n.id}: (${n.x}, ${n.y}) — ${supportName(n.support)}`
+  ).join('\n');
+  log.substep('Узлы:', nodesInfo);
 
-  // Global stiffness matrix and force vector
+  // Log elements
+  const elemsInfo = elements.map(e => {
+    const n1 = nodeMap.get(e.startNodeId)!;
+    const n2 = nodeMap.get(e.endNodeId)!;
+    const dx = n2.x - n1.x;
+    const dy = n2.y - n1.y;
+    const L = Math.sqrt(dx * dx + dy * dy);
+    return `  ${e.label || e.id}: ${n1.label || e.startNodeId}→${n2.label || e.endNodeId}, L=${fmtNum(L, 3)} м, E=${(e.E / 1e9).toFixed(1)} ГПа, A=${(e.A * 1e4).toFixed(2)} см², I=${(e.I * 1e8).toFixed(2)} см⁴`;
+  }).join('\n');
+  log.substep('Стержни:', elemsInfo);
+
+  // Log loads
+  if (loads.length > 0) {
+    const loadsInfo = loads.map(l => {
+      const elem = elements.find(e => e.id === l.elementId);
+      const eName = elem?.label || l.elementId;
+      if (l.type === 'concentrated_force')
+        return `  Стержень ${eName}: Сила @ ${(l.position * 100).toFixed(0)}%, Fx=${(l.fx / 1000).toFixed(2)} kN, Fy=${(l.fy / 1000).toFixed(2)} kN`;
+      if (l.type === 'concentrated_moment')
+        return `  Стержень ${eName}: Момент @ ${(l.position * 100).toFixed(0)}%, M=${(l.m / 1000).toFixed(2)} kN·m`;
+      if (l.type === 'distributed')
+        return `  Стержень ${eName}: Распред. qy=${(l.qyStart / 1000).toFixed(2)}..${(l.qyEnd / 1000).toFixed(2)} kN/м`;
+      return '';
+    }).join('\n');
+    log.substep('Нагрузки:', loadsInfo);
+  }
+
+  const ndof = nodes.length * 3;
+  log.info(`Общее число степеней свободы: ${ndof} (${nodes.length} × 3)`);
+
+  // ─── Шаг 1: Локальные матрицы жёсткости ───
+  log.heading('Шаг 1. Локальные матрицы жёсткости элементов');
+
   const K = zeros(ndof, ndof);
   const F = zerosVec(ndof);
 
-  // Element data storage
   const elemData: {
-    elem: FrameElement;
-    L: number;
-    cos: number;
-    sin: number;
-    T: Matrix;
-    kLocal: Matrix;
-    fefLocal: number[];
-    dofIndices: number[];
+    elem: FrameElement; L: number; cos: number; sin: number;
+    T: Matrix; kLocal: Matrix; fefLocal: number[]; dofIndices: number[];
   }[] = [];
+
+  const localDofLabels = ['N₁', 'Q₁', 'M₁', 'N₂', 'Q₂', 'M₂'];
 
   for (const elem of elements) {
     const ni = nodeMap.get(elem.startNodeId)!;
@@ -345,31 +407,42 @@ export function solve(model: FrameModel): SolverResult {
     const L = Math.sqrt(dx * dx + dy * dy);
 
     if (L < 1e-10) {
-      return {
-        success: false,
-        error: `Элемент ${elem.id}: нулевая длина`,
-        elementResults: [],
-        displacements: [],
-        reactions: [],
-        degreeOfIndeterminacy: 0,
-      };
+      log.info(`❌ Элемент ${elem.label || elem.id}: нулевая длина`);
+      return emptyResult(`Элемент ${elem.id}: нулевая длина`);
     }
 
     const cos = dx / L;
     const sin = dy / L;
+    const angle = Math.atan2(dy, dx) * 180 / Math.PI;
+
+    const eName = elem.label || elem.id;
+    log.step(`Стержень ${eName}: L=${fmtNum(L, 3)} м, α=${fmtNum(angle, 1)}°`);
 
     const kLocal = localStiffness(elem.E, elem.A, elem.I, L);
+    log.matrix(
+      `k_local [${eName}] (6×6):`,
+      fmtMatrix6x6(kLocal, localDofLabels)
+    );
+
     const T = transformationMatrix(cos, sin);
+    log.substep(`Матрица трансформации T [${eName}]: cos=${fmtNum(cos, 4)}, sin=${fmtNum(sin, 4)}`);
+
     const Tt = transpose(T);
     const kGlobal = matMul(matMul(Tt, kLocal), T);
+    log.substep(`k_global [${eName}] = Tᵀ · k_local · T — вычислено`);
 
-    // Fixed-end forces in local
+    // Fixed-end forces
     const fefLocal = computeFixedEndForces(elem, loads, nodeMap, L, cos, sin);
+    const hasLoads = fefLocal.some(v => Math.abs(v) > 1e-6);
+    if (hasLoads) {
+      log.substep(
+        `Реакции защемления (FEF) [${eName}]:`,
+        fmtVec(fefLocal, localDofLabels)
+      );
+    }
 
-    // Transform FEF to global
     const fefGlobal = matVecMul(Tt, fefLocal);
 
-    // DOF indices: node_i -> [3*i, 3*i+1, 3*i+2], node_j -> [3*j, 3*j+1, 3*j+2]
     const iIdx = nodeIndexMap.get(elem.startNodeId)!;
     const jIdx = nodeIndexMap.get(elem.endNodeId)!;
     const dofIndices = [
@@ -377,46 +450,72 @@ export function solve(model: FrameModel): SolverResult {
       3 * jIdx, 3 * jIdx + 1, 3 * jIdx + 2,
     ];
 
-    // Assemble global K
     for (let r = 0; r < 6; r++) {
       for (let c = 0; c < 6; c++) {
         K[dofIndices[r]][dofIndices[c]] += kGlobal[r][c];
       }
-      // Equivalent nodal loads (negative of FEF)
       F[dofIndices[r]] -= fefGlobal[r];
     }
 
     elemData.push({ elem, L, cos, sin, T, kLocal, fefLocal, dofIndices });
   }
 
-  // Determine constrained DOFs
+  // ─── Шаг 2: Глобальная матрица жёсткости ───
+  log.heading('Шаг 2. Сборка глобальной матрицы жёсткости');
+  log.step(`Размер K: ${ndof}×${ndof}`);
+
+  // Build DOF labels for display
+  const allDofLabels = nodes.flatMap(n => {
+    const label = n.label || n.id;
+    return [`${label}.dx`, `${label}.dy`, `${label}.φ`];
+  });
+
+  if (ndof <= 15) {
+    log.matrix('Глобальная матрица K:', fmtMatrix6x6(K, allDofLabels));
+  } else {
+    log.info(`Матрица K слишком велика для вывода (${ndof}×${ndof}), показаны диагональные элементы:`,
+      allDofLabels.map((l, i) => `  K[${l}][${l}] = ${fmtNum(K[i][i])}`).join('\n')
+    );
+  }
+
+  log.step('Вектор эквивалентных узловых нагрузок F:',
+    fmtVec(F, allDofLabels)
+  );
+
+  // ─── Шаг 3: Граничные условия ───
+  log.heading('Шаг 3. Граничные условия (опоры)');
+
   const constrainedDofs = new Set<number>();
   let numConstraints = 0;
+  const constraintDescriptions: string[] = [];
+
   for (const node of nodes) {
     const idx = nodeIndexMap.get(node.id)!;
     const constrained = getConstrainedDofs(node.support);
-    if (constrained[0]) { constrainedDofs.add(3 * idx); numConstraints++; }
-    if (constrained[1]) { constrainedDofs.add(3 * idx + 1); numConstraints++; }
-    if (constrained[2]) { constrainedDofs.add(3 * idx + 2); numConstraints++; }
+    const nLabel = node.label || node.id;
+
+    if (constrained[0]) { constrainedDofs.add(3 * idx); numConstraints++; constraintDescriptions.push(`${nLabel}.dx = 0`); }
+    if (constrained[1]) { constrainedDofs.add(3 * idx + 1); numConstraints++; constraintDescriptions.push(`${nLabel}.dy = 0`); }
+    if (constrained[2]) { constrainedDofs.add(3 * idx + 2); numConstraints++; constraintDescriptions.push(`${nLabel}.φ = 0`); }
   }
 
-  // Degree of static indeterminacy
-  // For frames: DSI = 3*numElements + numConstraints - 3*numNodes
+  log.step(`Число связей: ${numConstraints}`);
+  if (constraintDescriptions.length > 0) {
+    log.substep('Закреплённые DOF:', constraintDescriptions.map(d => `  ${d}`).join('\n'));
+  }
+
   const dsi = 3 * elements.length + numConstraints - 3 * nodes.length;
 
-  // Check if structure has enough constraints
+  log.step(`Степень статической неопределимости: СН = 3×${elements.length} + ${numConstraints} − 3×${nodes.length} = ${dsi}`);
+
   if (numConstraints < 3) {
-    return {
-      success: false,
-      error: 'Недостаточно опорных связей (нужно минимум 3)',
-      elementResults: [],
-      displacements: [],
-      reactions: [],
-      degreeOfIndeterminacy: dsi,
-    };
+    log.info('❌ Недостаточно опорных связей');
+    return emptyResult('Недостаточно опорных связей (нужно минимум 3)', dsi);
   }
 
-  // Partition: free DOFs vs constrained DOFs
+  // ─── Шаг 4: Разделение DOF ───
+  log.heading('Шаг 4. Разделение степеней свободы');
+
   const freeDofs: number[] = [];
   const fixedDofs: number[] = [];
   for (let i = 0; i < ndof; i++) {
@@ -424,31 +523,34 @@ export function solve(model: FrameModel): SolverResult {
     else freeDofs.push(i);
   }
 
+  log.step(`Свободных DOF: ${freeDofs.length}, закреплённых: ${fixedDofs.length}`);
+  log.substep(
+    'Свободные:',
+    freeDofs.map(d => `  [${d}] ${allDofLabels[d]}`).join('\n')
+  );
+  log.substep(
+    'Закреплённые:',
+    fixedDofs.map(d => `  [${d}] ${allDofLabels[d]}`).join('\n')
+  );
+
   if (freeDofs.length === 0) {
-    // Fully constrained - just compute reactions
+    log.info('Все DOF закреплены — вычисляем только реакции');
     const displacements: NodeDisplacement[] = nodes.map(n => ({
       nodeId: n.id, dx: 0, dy: 0, phi: 0,
     }));
-
     const reactions = computeReactions(nodes, nodeIndexMap, zerosVec(ndof), K, F);
-
-    const elementResults = elemData.map(ed => {
-      const uLocal = zerosVec(6);
-      return computeElementInternalForces(
-        ed.elem, loads, ed.fefLocal, ed.L, ed.cos, ed.sin
-      );
-    });
-
+    const elementResults = elemData.map(ed =>
+      computeElementInternalForces(ed.elem, loads, ed.fefLocal, ed.L, ed.cos, ed.sin)
+    );
     return {
-      success: true,
-      elementResults,
-      displacements,
-      reactions,
-      degreeOfIndeterminacy: dsi,
+      success: true, elementResults, displacements, reactions,
+      degreeOfIndeterminacy: dsi, log: log.entries,
     };
   }
 
-  // Extract submatrices for free DOFs
+  // ─── Шаг 5: Решение СЛАУ ───
+  log.heading('Шаг 5. Решение системы K_ff · U_f = F_f');
+
   const nf = freeDofs.length;
   const Kff = zeros(nf, nf);
   const Ff = zerosVec(nf);
@@ -460,18 +562,25 @@ export function solve(model: FrameModel): SolverResult {
     }
   }
 
-  // Solve Kff * Uf = Ff
+  log.step(`Размер подсистемы: ${nf}×${nf}`);
+
+  const freeDofLabels = freeDofs.map(d => allDofLabels[d]);
+
+  if (nf <= 12) {
+    log.matrix('K_ff:', fmtMatrix6x6(Kff, freeDofLabels));
+  }
+
+  log.substep('F_f:', fmtVec(Ff, freeDofLabels));
+
+  log.step('Метод решения: Гаусс с частичным выбором ведущего элемента');
+
   const Uf = solveLinear(Kff, Ff);
   if (!Uf) {
-    return {
-      success: false,
-      error: 'Система линейных уравнений вырождена — проверьте геометрическую неизменяемость',
-      elementResults: [],
-      displacements: [],
-      reactions: [],
-      degreeOfIndeterminacy: dsi,
-    };
+    log.info('❌ Матрица K_ff вырождена');
+    return emptyResult('Система линейных уравнений вырождена — проверьте геометрическую неизменяемость', dsi);
   }
+
+  log.result('Решение U_f:', fmtVec(Uf, freeDofLabels));
 
   // Full displacement vector
   const U = zerosVec(ndof);
@@ -479,7 +588,9 @@ export function solve(model: FrameModel): SolverResult {
     U[freeDofs[i]] = Uf[i];
   }
 
-  // Node displacements
+  // ─── Шаг 6: Перемещения узлов ───
+  log.heading('Шаг 6. Перемещения узлов');
+
   const displacements: NodeDisplacement[] = nodes.map(node => {
     const idx = nodeIndexMap.get(node.id)!;
     return {
@@ -490,23 +601,89 @@ export function solve(model: FrameModel): SolverResult {
     };
   });
 
-  // Reactions
+  const dispDetails = displacements.map(d => {
+    const node = nodeMap.get(d.nodeId)!;
+    return `  ${node.label || d.nodeId}: δx=${fmtNum(d.dx * 1000, 4)} мм, δy=${fmtNum(d.dy * 1000, 4)} мм, φ=${fmtNum(d.phi * 1000, 4)} мрад`;
+  }).join('\n');
+  log.result('Узловые перемещения:', dispDetails);
+
+  // ─── Шаг 7: Реакции опор ───
+  log.heading('Шаг 7. Реакции опор (R = K·U − F)');
+
   const reactions = computeReactions(nodes, nodeIndexMap, U, K, F);
 
-  // Element internal forces
+  const reactDetails = reactions.map(r => {
+    const node = nodeMap.get(r.nodeId)!;
+    const parts: string[] = [];
+    if (Math.abs(r.Rx) > 0.01) parts.push(`Rx=${fmtNum(r.Rx / 1000, 3)} kN`);
+    if (Math.abs(r.Ry) > 0.01) parts.push(`Ry=${fmtNum(r.Ry / 1000, 3)} kN`);
+    if (Math.abs(r.Rm) > 0.01) parts.push(`M=${fmtNum(r.Rm / 1000, 3)} kN·m`);
+    return `  ${node.label || r.nodeId}: ${parts.join(', ')}`;
+  }).join('\n');
+  log.result('Реакции:', reactDetails);
+
+  // Equilibrium check
+  let sumFx = 0, sumFy = 0;
+  for (const r of reactions) { sumFx += r.Rx; sumFy += r.Ry; }
+  for (const l of loads) {
+    if (l.type === 'concentrated_force') { sumFx += l.fx; sumFy += l.fy; }
+    else if (l.type === 'distributed') {
+      const elem = elements.find(e => e.id === l.elementId);
+      if (elem) {
+        const n1 = nodeMap.get(elem.startNodeId)!;
+        const n2 = nodeMap.get(elem.endNodeId)!;
+        const dx = n2.x - n1.x; const dy = n2.y - n1.y;
+        const eL = Math.sqrt(dx * dx + dy * dy);
+        const eCos = dx / eL; const eSin = dy / eL;
+        const avgQx = (l.qxStart + l.qxEnd) / 2;
+        const avgQy = (l.qyStart + l.qyEnd) / 2;
+        sumFx += (avgQx * eCos - avgQy * eSin) * eL;
+        sumFy += (avgQx * eSin + avgQy * eCos) * eL;
+      }
+    }
+  }
+  log.info(
+    `Проверка равновесия: ΣFx = ${fmtNum(sumFx / 1000, 6)} kN, ΣFy = ${fmtNum(sumFy / 1000, 6)} kN`,
+    Math.abs(sumFx) < 1 && Math.abs(sumFy) < 1
+      ? '✅ Равновесие соблюдено (невязка < 0.001 kN)'
+      : '⚠️ Невязка превышает допуск'
+  );
+
+  // ─── Шаг 8: Внутренние усилия ───
+  log.heading('Шаг 8. Внутренние усилия элементов');
+
   const elementResults: ElementResults[] = elemData.map(ed => {
-    // Extract element displacements in global
+    const eName = ed.elem.label || ed.elem.id;
     const uGlobal = ed.dofIndices.map(i => U[i]);
-    // Transform to local
     const uLocal = matVecMul(ed.T, uGlobal);
-    // Local end forces = kLocal * uLocal + fefLocal
     const klu = matVecMul(ed.kLocal, uLocal);
     const localEndForces = klu.map((v, i) => v + ed.fefLocal[i]);
 
-    return computeElementInternalForces(
+    log.step(`Стержень ${eName}:`);
+    log.substep(
+      'Перемещения узлов (локальные):',
+      fmtVec(uLocal, localDofLabels)
+    );
+    log.substep(
+      'Концевые усилия (k·u + FEF):',
+      fmtVec(localEndForces, localDofLabels)
+    );
+
+    const result = computeElementInternalForces(
       ed.elem, loads, localEndForces, ed.L, ed.cos, ed.sin
     );
+
+    const maxM = Math.max(...result.M.map(Math.abs));
+    const maxQ = Math.max(...result.Q.map(Math.abs));
+    const maxN = Math.max(...result.N.map(Math.abs));
+    log.result(
+      `Max: |M|=${fmtNum(maxM / 1000, 3)} kN·м, |Q|=${fmtNum(maxQ / 1000, 3)} kN, |N|=${fmtNum(maxN / 1000, 3)} kN`
+    );
+
+    return result;
   });
+
+  log.heading('Расчёт завершён');
 
   return {
     success: true,
@@ -514,30 +691,23 @@ export function solve(model: FrameModel): SolverResult {
     displacements,
     reactions,
     degreeOfIndeterminacy: dsi,
+    log: log.entries,
   };
 }
 
 function computeReactions(
-  nodes: FrameNode[],
-  nodeIndexMap: Map<string, number>,
-  U: number[],
-  K: Matrix,
-  F: number[],
+  nodes: FrameNode[], nodeIndexMap: Map<string, number>,
+  U: number[], K: Matrix, F: number[],
 ): Reaction[] {
-  const ndof = U.length;
-  // R = K*U - F (for constrained DOFs, F includes equivalent nodal loads)
   const KU = matVecMul(K, U);
-
   const reactions: Reaction[] = [];
   for (const node of nodes) {
     if (node.support === 'free') continue;
     const idx = nodeIndexMap.get(node.id)!;
     const constrained = getConstrainedDofs(node.support);
-
     const Rx = constrained[0] ? KU[3 * idx] - F[3 * idx] : 0;
     const Ry = constrained[1] ? KU[3 * idx + 1] - F[3 * idx + 1] : 0;
     const Rm = constrained[2] ? KU[3 * idx + 2] - F[3 * idx + 2] : 0;
-
     reactions.push({ nodeId: node.id, Rx, Ry, Rm });
   }
   return reactions;
