@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { useAppState } from '@/lib/store';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { ChevronRight, ChevronDown } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { ChevronRight, ChevronDown, FileDown, Loader2 } from 'lucide-react';
+// lazy import to code-split the ~1.3MB font data
 import type { SolverLogEntry } from '@/lib/types';
 
 export default function SolverStepsPanel() {
@@ -24,14 +26,42 @@ export default function SolverStepsPanel() {
     );
   }
 
+  const [pdfLoading, setPdfLoading] = useState(false);
+
+  const handleExportPdf = async () => {
+    setPdfLoading(true);
+    try {
+      const { generatePdf } = await import('@/lib/pdfExport');
+      generatePdf(state.model, result);
+    } finally {
+      setPdfLoading(false);
+    }
+  };
+
   return (
-    <ScrollArea className="h-full">
-      <div className="p-3 space-y-0.5" data-testid="solver-steps">
-        {result.log.map((entry, i) => (
-          <LogEntryRow key={i} entry={entry} />
-        ))}
+    <div className="h-full flex flex-col">
+      <div className="flex items-center justify-between px-3 pt-2 pb-1">
+        <span className="text-xs text-muted-foreground">{result.log.length} записей</span>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-7 gap-1 text-xs"
+          data-testid="button-export-pdf"
+          onClick={handleExportPdf}
+          disabled={pdfLoading}
+        >
+          {pdfLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
+          PDF
+        </Button>
       </div>
-    </ScrollArea>
+      <ScrollArea className="flex-1">
+        <div className="p-3 pt-1 space-y-0.5" data-testid="solver-steps">
+          {result.log.map((entry, i) => (
+            <LogEntryRow key={i} entry={entry} />
+          ))}
+        </div>
+      </ScrollArea>
+    </div>
   );
 }
 
