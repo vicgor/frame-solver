@@ -4,6 +4,7 @@
 [![Tests: 3 examples](https://img.shields.io/badge/tests-3_examples_%C3%97_5_checks-brightgreen)](https://github.com/vicgor/frame-solver/blob/main/tests/equilibrium.test.ts)
 [![Node.js](https://img.shields.io/badge/node-%E2%89%A520-blue)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![GitHub Pages](https://img.shields.io/badge/demo-GitHub_Pages-blue?logo=github)](https://vicgor.github.io/frame-solver/)
 
 Интерактивное веб-приложение для расчёта плоских статически неопределимых рам **методом перемещений** (Direct Stiffness Method). Ввод геометрии, задание нагрузок, построение эпюр усилий и перемещений — всё в браузере без бэкенд-вычислений.
 
