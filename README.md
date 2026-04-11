@@ -20,7 +20,8 @@
 - **Реакции опор** — с числовыми значениями на схеме (R)
 - **Пошаговый протокол** — 9 шагов солвера с матрицами жёсткости, векторами нагрузок, решением СЛАУ
 - **Экспорт PDF** — полный отчёт с эпюрами, матрицами и результатами (Roboto с кириллицей)
-- **3 встроенных примера** — П-рама, Г-рама, неразрезная балка
+- **Импорт/экспорт JSON** — сохранение и загрузка расчётных схем ([docs/format.md](docs/format.md))
+- **4 примера** — П-рама, Г-рама, неразрезная балка, комбинированная нагрузка ([examples/](examples/))
 - **Тёмная тема** — переключение одной кнопкой
 
 ![Шаги расчёта и протокол солвера](docs/screenshot-steps.png)
@@ -114,6 +115,20 @@ npm test
 RESULT: All 3 examples passed ✓
 ```
 
+## Импорт / экспорт JSON
+
+Кнопки **↑ Импорт** и **↓ Экспорт** на панели инструментов позволяют сохранять и загружать расчётные схемы в формате JSON.
+
+- [Формат данных и JSON Schema](docs/format.md)
+- [Примеры файлов для импорта](examples/)
+
+| Файл | Задача | СН |
+|------|--------|----|
+| [`portal-frame.json`](examples/portal-frame.json) | П-рама, q = 20 кН/м на ригеле | 3 |
+| [`l-frame.json`](examples/l-frame.json) | Г-рама, P = 30 кН посередине ригеля | 2 |
+| [`continuous-beam.json`](examples/continuous-beam.json) | Балка на 3 опорах, q + P | 1 |
+| [`mixed-loads.json`](examples/mixed-loads.json) | П-рама, сила + треугольная q + момент | 2 |
+
 ## Структура проекта
 
 ```
@@ -127,10 +142,14 @@ frame-solver/
 │   │   └── pdfExport.ts  # Генерация PDF с эпюрами
 │   └── pages/
 ├── server/               # Express API + Vite middleware
+├── examples/             # Примеры JSON для импорта
+├── docs/
+│   ├── format.md         # Документация формата данных
+│   └── frame-model.schema.json
 ├── tests/
 │   └── equilibrium.test.ts  # CI-тесты равновесия
 ├── .github/workflows/
-│   └── ci.yml            # GitHub Actions pipeline
+│   └── ci.yml            # GitHub Actions: сборка + тесты + Pages deploy
 └── package.json
 ```
 

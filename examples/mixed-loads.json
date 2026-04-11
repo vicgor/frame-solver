@@ -1,0 +1,45 @@
+{
+  "$schema": "../docs/frame-model.schema.json",
+  "_description": "П-рама с комбинированной нагрузкой: горизонтальная сила + распределённая + момент",
+  "_task": "Рама ABCD. Стойки AB=CD=5 м, ригель BC=8 м. Опора A — заделка, опора D — шарнирная. На стойку AB действует горизонтальная сила P₁ = 10 кН (→) на высоте 2.5 м (середина стойки). На ригель BC — треугольная распределённая нагрузка от 0 до 24 кН/м вниз. В узле C приложен сосредоточенный момент M = 15 кН·м (против часовой). Сечение: E = 210 ГПа, A = 150 см², I = 1200 см⁴.",
+  "nodes": [
+    { "id": "n1", "x": 0, "y": 0, "support": "fixed",  "label": "A" },
+    { "id": "n2", "x": 0, "y": 5, "support": "free",   "label": "B" },
+    { "id": "n3", "x": 8, "y": 5, "support": "free",   "label": "C" },
+    { "id": "n4", "x": 8, "y": 0, "support": "pinned", "label": "D" }
+  ],
+  "elements": [
+    { "id": "e1", "startNodeId": "n1", "endNodeId": "n2", "E": 2.1e11, "A": 0.015,  "I": 1.2e-5, "label": "1" },
+    { "id": "e2", "startNodeId": "n2", "endNodeId": "n3", "E": 2.1e11, "A": 0.015,  "I": 1.2e-5, "label": "2" },
+    { "id": "e3", "startNodeId": "n3", "endNodeId": "n4", "E": 2.1e11, "A": 0.015,  "I": 1.2e-5, "label": "3" }
+  ],
+  "loads": [
+    {
+      "id": "l1",
+      "type": "concentrated_force",
+      "elementId": "e1",
+      "position": 0.5,
+      "fx": 10000,
+      "fy": 0,
+      "_comment": "Горизонтальная сила 10 кН вправо на середине стойки AB"
+    },
+    {
+      "id": "l2",
+      "type": "distributed",
+      "elementId": "e2",
+      "qxStart": 0,
+      "qxEnd": 0,
+      "qyStart": 0,
+      "qyEnd": -24000,
+      "_comment": "Треугольная нагрузка от 0 (у B) до 24 кН/м (у C) вниз"
+    },
+    {
+      "id": "l3",
+      "type": "concentrated_moment",
+      "elementId": "e3",
+      "position": 0.0,
+      "m": 15000,
+      "_comment": "Момент 15 кН·м в узле C (начало стержня 3)"
+    }
+  ]
+}

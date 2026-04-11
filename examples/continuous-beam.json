@@ -1,0 +1,33 @@
+{
+  "$schema": "../docs/frame-model.schema.json",
+  "_description": "Неразрезная балка на трёх опорах с распределённой и сосредоточенной нагрузкой",
+  "_task": "Балка ABC на трёх опорах. Опора A — шарнирная (x=0). Опоры B (x=4 м) и C (x=8 м) — катковые. Пролёт AB нагружен равномерно распределённой нагрузкой q = 15 кН/м вниз. Посередине пролёта BC приложена сосредоточенная сила P = 40 кН вниз. Материал — сталь (E = 210 ГПа). Сечение: A = 100 см², I = 833 см⁴. Определить эпюры M, Q, N и реакции опор.",
+  "nodes": [
+    { "id": "n1", "x": 0, "y": 0, "support": "pinned",   "label": "A" },
+    { "id": "n2", "x": 4, "y": 0, "support": "roller_x", "label": "B" },
+    { "id": "n3", "x": 8, "y": 0, "support": "roller_x", "label": "C" }
+  ],
+  "elements": [
+    { "id": "e1", "startNodeId": "n1", "endNodeId": "n2", "E": 2.1e11, "A": 0.01, "I": 8.33e-6, "label": "1" },
+    { "id": "e2", "startNodeId": "n2", "endNodeId": "n3", "E": 2.1e11, "A": 0.01, "I": 8.33e-6, "label": "2" }
+  ],
+  "loads": [
+    {
+      "id": "l1",
+      "type": "distributed",
+      "elementId": "e1",
+      "qxStart": 0,
+      "qxEnd": 0,
+      "qyStart": -15000,
+      "qyEnd": -15000
+    },
+    {
+      "id": "l2",
+      "type": "concentrated_force",
+      "elementId": "e2",
+      "position": 0.5,
+      "fx": 0,
+      "fy": -40000
+    }
+  ]
+}

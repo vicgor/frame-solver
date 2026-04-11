@@ -1,0 +1,24 @@
+{
+  "$schema": "../docs/frame-model.schema.json",
+  "_description": "Г-рама (L-frame) с сосредоточенной силой посередине ригеля",
+  "_task": "Рама ABC. Стойка AB (3 м) защемлена в основании (A). Ригель BC (4 м) — шарнирная опора в точке C. Посередине ригеля (2 м от B) приложена сосредоточенная сила P = 30 кН вниз. Материал — сталь (E = 210 ГПа). Сечение: A = 100 см², I = 833 см⁴. Определить эпюры M, Q, N и реакции опор.",
+  "nodes": [
+    { "id": "n1", "x": 0, "y": 0, "support": "fixed",  "label": "A" },
+    { "id": "n2", "x": 0, "y": 3, "support": "free",   "label": "B" },
+    { "id": "n3", "x": 4, "y": 3, "support": "pinned", "label": "C" }
+  ],
+  "elements": [
+    { "id": "e1", "startNodeId": "n1", "endNodeId": "n2", "E": 2.1e11, "A": 0.01, "I": 8.33e-6, "label": "1" },
+    { "id": "e2", "startNodeId": "n2", "endNodeId": "n3", "E": 2.1e11, "A": 0.01, "I": 8.33e-6, "label": "2" }
+  ],
+  "loads": [
+    {
+      "id": "l1",
+      "type": "concentrated_force",
+      "elementId": "e2",
+      "position": 0.5,
+      "fx": 0,
+      "fy": -30000
+    }
+  ]
+}

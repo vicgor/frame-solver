@@ -1,0 +1,98 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "FrameModel",
+  "description": "Формат данных для импорта расчётной схемы в FrameSolver",
+  "type": "object",
+  "required": ["nodes", "elements", "loads"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "_description": { "type": "string", "description": "Описание задачи (игнорируется при импорте)" },
+    "_task": { "type": "string", "description": "Условие задачи (игнорируется при импорте)" },
+    "nodes": {
+      "type": "array",
+      "description": "Массив узлов конструкции",
+      "items": {
+        "type": "object",
+        "required": ["id", "x", "y", "support"],
+        "properties": {
+          "id":      { "type": "string", "description": "Уникальный идентификатор узла" },
+          "x":       { "type": "number", "description": "Координата X, метры" },
+          "y":       { "type": "number", "description": "Координата Y, метры" },
+          "support": {
+            "type": "string",
+            "enum": ["free", "pinned", "roller_x", "roller_y", "fixed"],
+            "description": "Тип опоры"
+          },
+          "label":   { "type": "string", "description": "Метка узла на схеме (A, B, C...)" }
+        }
+      }
+    },
+    "elements": {
+      "type": "array",
+      "description": "Массив стержневых элементов",
+      "items": {
+        "type": "object",
+        "required": ["id", "startNodeId", "endNodeId", "E", "A", "I"],
+        "properties": {
+          "id":          { "type": "string", "description": "Уникальный идентификатор элемента" },
+          "startNodeId": { "type": "string", "description": "ID начального узла" },
+          "endNodeId":   { "type": "string", "description": "ID конечного узла" },
+          "E":           { "type": "number", "description": "Модуль Юнга, Па (сталь: 2.1e11)" },
+          "A":           { "type": "number", "description": "Площадь поперечного сечения, м²" },
+          "I":           { "type": "number", "description": "Момент инерции сечения, м⁴" },
+          "label":       { "type": "string", "description": "Метка элемента (1, 2, 3...)" }
+        }
+      }
+    },
+    "loads": {
+      "type": "array",
+      "description": "Массив нагрузок",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "title": "ConcentratedForce",
+            "description": "Сосредоточенная сила",
+            "required": ["id", "type", "elementId", "position", "fx", "fy"],
+            "properties": {
+              "id":        { "type": "string" },
+              "type":      { "const": "concentrated_force" },
+              "elementId": { "type": "string", "description": "ID стержня" },
+              "position":  { "type": "number", "minimum": 0, "maximum": 1, "description": "Положение на стержне (0 = начало, 1 = конец)" },
+              "fx":        { "type": "number", "description": "Сила по X, Н (глобальная)" },
+              "fy":        { "type": "number", "description": "Сила по Y, Н (глобальная, отрицательная = вниз)" }
+            }
+          },
+          {
+            "type": "object",
+            "title": "ConcentratedMoment",
+            "description": "Сосредоточенный момент",
+            "required": ["id", "type", "elementId", "position", "m"],
+            "properties": {
+              "id":        { "type": "string" },
+              "type":      { "const": "concentrated_moment" },
+              "elementId": { "type": "string", "description": "ID стержня" },
+              "position":  { "type": "number", "minimum": 0, "maximum": 1, "description": "Положение на стержне" },
+              "m":         { "type": "number", "description": "Момент, Н·м (положительный = против часовой стрелки)" }
+            }
+          },
+          {
+            "type": "object",
+            "title": "DistributedLoad",
+            "description": "Распределённая нагрузка (линейная интерполяция по длине стержня)",
+            "required": ["id", "type", "elementId", "qxStart", "qxEnd", "qyStart", "qyEnd"],
+            "properties": {
+              "id":        { "type": "string" },
+              "type":      { "const": "distributed" },
+              "elementId": { "type": "string", "description": "ID стержня" },
+              "qxStart":   { "type": "number", "description": "Осевая нагрузка в начале, Н/м (локальная x)" },
+              "qxEnd":     { "type": "number", "description": "Осевая нагрузка в конце, Н/м" },
+              "qyStart":   { "type": "number", "description": "Поперечная нагрузка в начале, Н/м (локальная y, отрицательная = к центру кривизны)" },
+              "qyEnd":     { "type": "number", "description": "Поперечная нагрузка в конце, Н/м" }
+            }
+          }
+        ]
+      }
+    }
+  }
+}
