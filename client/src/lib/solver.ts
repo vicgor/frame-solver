@@ -3,6 +3,11 @@
  * Handles statically indeterminate structures naturally
  * Each node has 3 DOFs: dx, dy, rotation
  * Now with step-by-step logging
+ *
+ * Sign convention for loads (same axes as displacements and reactions):
+ *   - fx, fy: global axes, positive along +X / +Y (Y is up, so gravity is fy < 0)
+ *   - qx, qy: local element axes, positive along local +x / +y
+ *   - m: positive counter-clockwise
  */
 
 import type {
@@ -178,6 +183,9 @@ function transformationMatrix(cos: number, sin: number): Matrix {
 }
 
 // ---- Fixed-end forces ----
+// Returns the reactions of a fully clamped element under its span loads
+// (forces exerted by the nodes on the element ends, local coords).
+// They oppose the applied load, hence the minus signs for forces.
 function computeFixedEndForces(
   element: FrameElement, loads: Load[], nodeMap: Map<string, FrameNode>,
   L: number, cos: number, sin: number,
@@ -193,21 +201,21 @@ function computeFixedEndForces(
       const fxLocal = load.fx * cos + load.fy * sin;
       const fyLocal = -load.fx * sin + load.fy * cos;
 
-      fef[0] += fxLocal * b / L;
-      fef[3] += fxLocal * a / L;
-      fef[1] += fyLocal * b * b * (3 * a + b) / (L * L * L);
-      fef[2] += fyLocal * a * b * b / (L * L);
-      fef[4] += fyLocal * a * a * (a + 3 * b) / (L * L * L);
-      fef[5] += -fyLocal * a * a * b / (L * L);
+      fef[0] -= fxLocal * b / L;
+      fef[3] -= fxLocal * a / L;
+      fef[1] -= fyLocal * b * b * (3 * a + b) / (L * L * L);
+      fef[2] -= fyLocal * a * b * b / (L * L);
+      fef[4] -= fyLocal * a * a * (a + 3 * b) / (L * L * L);
+      fef[5] += fyLocal * a * a * b / (L * L);
 
     } else if (load.type === 'concentrated_moment') {
       const a = load.position * L;
       const b = L - a;
       const M = load.m;
 
-      fef[1] += -6 * M * a * b / (L * L * L);
+      fef[1] += 6 * M * a * b / (L * L * L);
       fef[2] += M * b * (2 * a - b) / (L * L);
-      fef[4] += 6 * M * a * b / (L * L * L);
+      fef[4] -= 6 * M * a * b / (L * L * L);
       fef[5] += M * a * (2 * b - a) / (L * L);
 
     } else if (load.type === 'distributed') {
@@ -219,20 +227,20 @@ function computeFixedEndForces(
       const qu = q1y;
       const qt = q2y - q1y;
 
-      fef[1] += qu * L / 2;
-      fef[2] += qu * L * L / 12;
-      fef[4] += qu * L / 2;
-      fef[5] += -qu * L * L / 12;
+      fef[1] -= qu * L / 2;
+      fef[2] -= qu * L * L / 12;
+      fef[4] -= qu * L / 2;
+      fef[5] += qu * L * L / 12;
 
-      fef[1] += 3 * qt * L / 20;
-      fef[2] += qt * L * L / 30;
-      fef[4] += 7 * qt * L / 20;
-      fef[5] += -qt * L * L / 20;
+      fef[1] -= 3 * qt * L / 20;
+      fef[2] -= qt * L * L / 30;
+      fef[4] -= 7 * qt * L / 20;
+      fef[5] += qt * L * L / 20;
 
       const qua = q1x;
       const qta = q2x - q1x;
-      fef[0] += qua * L / 2 + qta * L / 3;
-      fef[3] += qua * L / 2 + qta * L / 6;
+      fef[0] -= qua * L / 2 + qta * L / 6;
+      fef[3] -= qua * L / 2 + qta * L / 3;
     }
   }
 
@@ -252,6 +260,7 @@ function getConstrainedDofs(support: SupportType): boolean[] {
 }
 
 // ---- Internal forces along element ----
+// N > 0 — tension, M > 0 — tension on the local −y side (sagging).
 function computeElementInternalForces(
   element: FrameElement, loads: Load[],
   localEndForces: number[], L: number, cos: number, sin: number,
@@ -270,11 +279,7 @@ function computeElementInternalForces(
 
     let n = -localEndForces[0];
     let q = localEndForces[1];
-    let m = -localEndForces[2];
-
-    q = localEndForces[1];
-    m = -localEndForces[2] + localEndForces[1] * x;
-    n = -localEndForces[0];
+    let m = -localEndForces[2] + localEndForces[1] * x;
 
     for (const load of loads) {
       if (load.elementId !== element.id) continue;
@@ -284,14 +289,14 @@ function computeElementInternalForces(
         if (x >= a) {
           const fxLocal = load.fx * cos + load.fy * sin;
           const fyLocal = -load.fx * sin + load.fy * cos;
-          n += fxLocal;
-          q -= fyLocal;
-          m -= fyLocal * (x - a);
+          n -= fxLocal;
+          q += fyLocal;
+          m += fyLocal * (x - a);
         }
       } else if (load.type === 'concentrated_moment') {
         const a = load.position * L;
         if (x >= a) {
-          m += load.m;
+          m -= load.m;
         }
       } else if (load.type === 'distributed') {
         const q1y = load.qyStart;
@@ -300,13 +305,13 @@ function computeElementInternalForces(
         const q2x = load.qxEnd;
 
         const totalQy = q1y * x + (q2y - q1y) * x * x / (2 * L);
-        q -= totalQy;
+        q += totalQy;
 
         const momentFromDist = q1y * x * x / 2 + (q2y - q1y) * x * x * x / (6 * L);
-        m -= momentFromDist;
+        m += momentFromDist;
 
         const totalQx = q1x * x + (q2x - q1x) * x * x / (2 * L);
-        n += totalQx;
+        n -= totalQx;
       }
     }
 
@@ -622,7 +627,7 @@ export function solve(model: FrameModel): SolverResult {
   }).join('\n');
   log.result('Реакции:', reactDetails);
 
-  // Equilibrium check
+  // Equilibrium check: reactions + applied loads = 0
   let sumFx = 0, sumFy = 0;
   for (const r of reactions) { sumFx += r.Rx; sumFy += r.Ry; }
   for (const l of loads) {
